@@ -1451,7 +1451,8 @@ final class ScreenTools implements ToolProvider {
         if (a != null && a.has("found") && !r.startsWith("FAILED")) r = "(\"" + a.getString("found") + "\") " + r;
         out.append(i + 1).append(". ").append(action).append(": ").append(r.replace("Call read_screen to see the new content.", "")
                 .replace("Call read_screen to see the result.", "").replace("Call read_screen to see it.", "").trim());
-        if (!stop && st.optJSONObject("until") != null) {
+        if (!stop && st.has(NO_WAIT)) Routines.untilLast(c.screenKey(), st.getJSONObject("until")); // (noted all the same)
+        else if (!stop && st.optJSONObject("until") != null) {
             String w = waitFor(c, st.getJSONObject("until"));
             out.append(" · ").append(w);
             if (w.startsWith("TIMED OUT")) stop = true;
@@ -1531,8 +1532,13 @@ final class ScreenTools implements ToolProvider {
         StringBuilder out = new StringBuilder("Routine \"" + name + "\":\n");
         int n = Math.min(steps.length(), Routines.MAX_STEPS), at = -1;
         host.showActivity(c, ctx.getString(R.string.activity_routine, name));
+        JSONObject owed = null; // the wait the step before left out
         for (int i = 0; i < n; i++) {
             JSONObject st = new JSONObject(steps.getJSONObject(i).toString());
+            st.remove(OWED);
+            st.remove(NO_WAIT);
+            if (owed != null) st.put(OWED, owed);
+            owed = null;
             String action = st.optString("action"), blank = "type".equals(action) ? Routines.blank(st.optString("text")) : null;
             if (blank != null) st.put("text", values.optString(blank));
             String want = st.optString("app");
@@ -1555,6 +1561,10 @@ final class ScreenTools implements ToolProvider {
             // rather than stopping at its next touch, as long as a card waits anyway
             for (long until = android.os.SystemClock.elapsedRealtime() + 5 * 60_000L; host.cardWaiting(c) && android.os.SystemClock.elapsedRealtime() < until && host.stopped(c) == null; )
                 Thread.sleep(500);
+            if (i + 1 < n && nextTells(c, st, steps.getJSONObject(i + 1))) {
+                owed = st.getJSONObject("until");
+                st.put(NO_WAIT, true);
+            }
             if (!step(c, i, st, true, out)) {
                 at = i;
                 break;
@@ -1571,6 +1581,26 @@ final class ScreenTools implements ToolProvider {
         }
         return out + "Stopped at step " + (at + 1) + " of " + n + ". The steps left, from that one on, for you to do "
                 + "yourself (read_screen first: the screen may need another way than the routine's):\n" + left;
+    }
+
+    /** In a running routine's steps only, never saved: the step before didn't wait (its until), and this one doesn't. */
+    private static final String OWED = "_owed", NO_WAIT = "_no_wait";
+
+    /**
+     * Step st only waits for the screen to be still, and the step after it looks for a target of its own (routineTarget):
+     * once that is there, in the same place twice, the screen is ready as far as the routine needs it. Not when the target
+     * can be seen already, or is on this page out of view: it could be found on the page that is just going ("Next" twice).
+     */
+    private boolean nextTells(ScreenCall c, JSONObject st, JSONObject next) {
+        JSONObject until = st.optJSONObject("until");
+        if (until == null || !until.optBoolean("settled") || !until.optString("text").isEmpty()
+                || !until.optString("gone").isEmpty() || !until.optString("app").isEmpty()) return false;
+        String action = next.optString("action"), id = next.optString("id"), q;
+        if ("tap".equals(action) || "long_press".equals(action)) q = next.optString("text").trim();
+        else if ("type".equals(action)) q = next.optString("target").trim();
+        else return false;
+        if (q.isEmpty()) return !id.isEmpty() && byId(id).isEmpty();
+        return host.toolOn(c, "read_screen") && findText(q) == null && outOfView(q, null) == null;
     }
 
     /** null once what's at x, y is the app's (waiting up to ms for it), else the name of the app in front. */
@@ -1669,6 +1699,13 @@ final class ScreenTools implements ToolProvider {
             // further down the page, or up: do_steps scrolled there by itself when the routine was noted (awaitTarget)
             if (!looked && found.isEmpty() && !q.isEmpty() && android.os.SystemClock.elapsedRealtime() - start >= 2 * BEFORE_SCROLL_MS
                     && (app.isEmpty() || app.equals(frontPkg(c))) && host.toolOn(c, "scroll") && canScroll()) {
+                JSONObject owed = st.optJSONObject(OWED);
+                if (owed != null) { // the page may still be loading: only now the wait the step before left out
+                    st.remove(OWED);
+                    waitFor(c, owed);
+                    end = android.os.SystemClock.elapsedRealtime() + 6000;
+                    continue;
+                }
                 looked = true;
                 if (scrollTo(c, q, "down", 6) == null) scrollTo(c, q, "up", 10);
                 end = android.os.SystemClock.elapsedRealtime() + 2000;
