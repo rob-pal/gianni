@@ -1107,34 +1107,92 @@ final class ScreenTools implements ToolProvider {
     private static final long BEFORE_SCROLL_MS = 400;
 
     /**
-     * target, for step i of do_steps: from the second step on, a text that isn't there yet is waited for a moment, or
-     * looked for by scrolling, as the agent named it without having seen where on the page it is.
+     * target, for step i of do_steps. The agent names a later step's text without having seen it on that page: it is waited
+     * for a moment, or looked for by scrolling, and only what is called so counts (findNamed), not every text with the
+     * word in it: "Display" is also in the line under "Accessibility".
      */
     private JSONObject awaitTarget(ScreenCall c, JSONObject st, String key, int i) throws Exception {
-        boolean named = i > 0 && !st.has("element") && !(st.has("x") && st.has("y")) && !st.optString(key).trim().isEmpty();
-        boolean scrolls = named && host.toolOn(c, "scroll") && canScroll();
-        long end = android.os.SystemClock.elapsedRealtime() + (!named ? 0 : scrolls ? BEFORE_SCROLL_MS : TARGET_WAIT_MS);
-        while (scrolls && findText(st.optString(key)) == null) {
-            if (android.os.SystemClock.elapsedRealtime() >= end) {
-                String text = st.optString(key);
-                String found = find(c, new JSONObject().put("text", text).put("max_scrolls", 5));
-                if (found.startsWith("NOT FOUND: \"")) // (looked through: what is said otherwise is why it couldn't scroll)
-                    found = find(c, new JSONObject().put("text", text).put("max_scrolls", 8).put("direction", "up"));
-                if (found.startsWith("FOUND")) settle(c);
-                break;
-            }
+        String q = st.optString(key).trim();
+        if (i == 0 || st.has("element") || st.has("x") && st.has("y") || q.isEmpty()) return target(st, key);
+        boolean scrolls = host.toolOn(c, "scroll") && canScroll();
+        long end = android.os.SystemClock.elapsedRealtime() + (scrolls ? BEFORE_SCROLL_MS : TARGET_WAIT_MS);
+        AccessibilityNodeInfo n;
+        while ((n = findNamed(q)) == null && android.os.SystemClock.elapsedRealtime() < end) {
             goOn(c);
             Thread.sleep(100);
         }
-        while (true) {
-            try {
-                return target(st, key);
-            } catch (IllegalArgumentException e) {
-                if (!String.valueOf(e.getMessage()).startsWith(NOT_THERE) || android.os.SystemClock.elapsedRealtime() >= end) throw e;
-            }
+        if (n == null && scrolls) n = scrollTo(c, q, "down", 6);
+        if (n == null && scrolls) n = scrollTo(c, q, "up", 10);
+        if (n == null) throw new IllegalArgumentException(NOT_THERE + "\"" + q + "\"");
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        return new JSONObject().put("x", r.centerX()).put("y", r.centerY()).put("found", q);
+    }
+
+    /** Scrolls until something is called q (findNamed), at most max times or to the end of the page; null when nothing is. */
+    private AccessibilityNodeInfo scrollTo(ScreenCall c, String q, String direction, int max) throws Exception {
+        JSONObject a = new JSONObject().put("direction", direction);
+        for (int i = 0; i < max; i++) {
+            if (host.countStep(c, "scroll", a) != null) return null;
             goOn(c);
-            Thread.sleep(150);
+            String r = scroll(c, a);
+            if (!r.startsWith("Scrolled")) return null;
+            if (findNamed(q) != null) {
+                settle(c); // (where it comes to rest is where it is tapped)
+                return findNamed(q);
+            }
+            if (r.contains(NOTHING_CHANGED)) return null;
         }
+        return null;
+    }
+
+    /**
+     * What is called q on the screen: its text or description is q, or it is the title of its row (the first text in what
+     * can be tapped) and starts with q as a word ("Battery" for "Battery and charging"). Null when nothing is, or when
+     * several titles start so: which one is meant is the agent's to say.
+     */
+    private AccessibilityNodeInfo findNamed(String q) {
+        String want = q.trim().toLowerCase(Locale.ROOT);
+        List<AccessibilityNodeInfo> exact = new ArrayList<>(), titles = new ArrayList<>();
+        for (AccessibilityWindowInfo w : windows()) {
+            if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION && w.getType() != AccessibilityWindowInfo.TYPE_SYSTEM) continue;
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null || ctx.getPackageName().contentEquals(String.valueOf(root.getPackageName()))) continue;
+            named(root, want, exact, titles);
+        }
+        return !exact.isEmpty() ? exact.get(0) : titles.size() == 1 ? titles.get(0) : null;
+    }
+
+    private void named(AccessibilityNodeInfo n, String want, List<AccessibilityNodeInfo> exact, List<AccessibilityNodeInfo> titles) {
+        if (n == null || !n.isVisibleToUser()) return;
+        for (CharSequence t : new CharSequence[]{n.getText(), n.getContentDescription(), n.isEditable() ? n.getHintText() : null}) {
+            if (empty(t)) continue;
+            String v = t.toString().trim().toLowerCase(Locale.ROOT);
+            if (v.equals(want)) {
+                exact.add(n);
+                break;
+            }
+            if (v.startsWith(want) && !Character.isLetterOrDigit(v.charAt(want.length()))) {
+                AccessibilityNodeInfo row = clickableAncestor(n, false);
+                if (n.isEditable() || row != null && v.equals(firstText(row))) {
+                    titles.add(n);
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < n.getChildCount(); i++) named(n.getChild(i), want, exact, titles);
+    }
+
+    /** The first text in n, itself included, as named compares it; null when there is none. */
+    private static String firstText(AccessibilityNodeInfo n) {
+        if (n == null || !n.isVisibleToUser()) return null;
+        CharSequence t = !empty(n.getText()) ? n.getText() : n.getContentDescription();
+        if (!empty(t)) return t.toString().trim().toLowerCase(Locale.ROOT);
+        for (int i = 0; i < n.getChildCount(); i++) {
+            String s = firstText(n.getChild(i));
+            if (s != null) return s;
+        }
+        return null;
     }
 
     /** do_steps: one action after another, each through the same checks as on its own; stops at the first problem. */
