@@ -214,8 +214,10 @@ final class ScreenTools implements ToolProvider {
                         + "screen settles. Returns OK with how long it took, or TIMED OUT.",
                 until.getJSONObject("properties"))));
         into.put(withMeta(Tools.tool("do_steps",
-                "Do several phone actions in one call, when you already know them (fill in a form: tap a field, type, "
-                        + "tap the next one…). Each step is {\"action\": tap | long_press | type | scroll | press | "
+                "Do several phone actions in one call, whenever you can tell the next ones (a path through menus: open "
+                        + "the app, tap one entry, tap the next; a form: tap a field, type, tap the next one…): much faster "
+                        + "than one call each. A later step may name a text that only shows up after the steps before; Buddy "
+                        + "waits for it, and stops there if it doesn't come. Each step is {\"action\": tap | long_press | type | scroll | press | "
                         + "open_app | wait, and its arguments as in that tool}; a step can name its target by \"text\" "
                         + "(its visible text or description) instead of an element id, which is surer once the screen has "
                         + "changed. Optional \"until\" on a step waits for something after it (as in wait_for). The same "
@@ -419,7 +421,8 @@ final class ScreenTools implements ToolProvider {
      * before still holds, and the agent is told to look another way) or when this caller may not read the screen.
      */
     private JSONObject withScreen(ScreenCall c, String said) throws Exception {
-        if (!DID.matcher(said).matches() || said.contains(NOTHING_CHANGED) || said.contains(" for the user, who is back")
+        boolean batch = said.contains(" steps. Call read_screen before going on.");
+        if (!DID.matcher(said).matches() && !(batch && said.contains(NOT_THERE)) || !batch && said.contains(NOTHING_CHANGED) || said.contains(" for the user, who is back")
                 || !host.toolOn(c, "read_screen")) return Tools.text(said);
         String screen;
         try {
@@ -1075,10 +1078,28 @@ final class ScreenTools implements ToolProvider {
         String q = step.optString(key);
         if (q.isEmpty()) return a;
         AccessibilityNodeInfo n = findText(q);
-        if (n == null) throw new IllegalArgumentException("nothing on screen says \"" + q + "\"");
+        if (n == null) throw new IllegalArgumentException(NOT_THERE + "\"" + q + "\"");
         Rect r = new Rect();
         n.getBoundsInScreen(r);
         return a.put("x", r.centerX()).put("y", r.centerY()).put("found", q);
+    }
+
+    private static final String NOT_THERE = "nothing on screen says ";
+    /** How long a later step of do_steps waits for its target's text to show up. */
+    private static final long TARGET_WAIT_MS = 2500;
+
+    /** target, for step i of do_steps: from the second step on, a text that isn't there yet is waited for a moment. */
+    private JSONObject awaitTarget(ScreenCall c, JSONObject st, String key, int i) throws Exception {
+        long end = android.os.SystemClock.elapsedRealtime() + (i == 0 ? 0 : TARGET_WAIT_MS);
+        while (true) {
+            try {
+                return target(st, key);
+            } catch (IllegalArgumentException e) {
+                if (!String.valueOf(e.getMessage()).startsWith(NOT_THERE) || android.os.SystemClock.elapsedRealtime() >= end) throw e;
+            }
+            goOn(c);
+            Thread.sleep(150);
+        }
     }
 
     /** do_steps: one action after another, each through the same checks as on its own; stops at the first problem. */
@@ -1089,6 +1110,14 @@ final class ScreenTools implements ToolProvider {
             JSONObject st = steps.getJSONObject(i);
             String action = st.optString("action");
             String before = frontPkg(c);
+            if (i > 0 && !"wait".equals(action)) { // (what the step before opened slides in first)
+                try {
+                    settle(c);
+                } catch (Halted stopped) {
+                    out.append(i + 1).append(". stopped: ").append(stopped.getMessage()).append('\n');
+                    break;
+                }
+            }
             if (!step(c, i, st, false, out)) break;
             done++;
             String after = frontPkg(c);
@@ -1154,10 +1183,10 @@ final class ScreenTools implements ToolProvider {
             switch (action) {
                 case "tap":
                 case "long_press":
-                    a = routine ? routineTarget(c, st, "text") : target(st, "text");
+                    a = routine ? routineTarget(c, st, "text") : awaitTarget(c, st, "text", i);
                     break;
                 case "type":
-                    a = (routine ? routineTarget(c, st, "target") : target(st, "target")).put("text", st.optString("text"))
+                    a = (routine ? routineTarget(c, st, "target") : awaitTarget(c, st, "target", i)).put("text", st.optString("text"))
                             .put("append", st.optBoolean("append")).put("submit", st.optBoolean("submit"));
                     break;
                 case "scroll":
@@ -2620,7 +2649,7 @@ final class ScreenTools implements ToolProvider {
                 host.releaseApp(c, best);
                 return "Could not open " + bestLabel + " in the background: " + e.getMessage();
             }
-            Thread.sleep(1500);
+            awaitOpened(c, best);
             return "Opened " + bestLabel + " (" + best + ") on " + (c.key != null ? "your" : "this chat's") + " background screen. Call read_screen to see it.";
         }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
@@ -2628,7 +2657,7 @@ final class ScreenTools implements ToolProvider {
         String before = s.foregroundPkg();
         int window = s.frontWindow();
         s.startActivity(launch, usersScreen());
-        Thread.sleep(1500);
+        awaitOpened(c, best);
         for (int i = 0; i < 5 && stillThere(s, before, window, best); i++) Thread.sleep(500);
         if (stillThere(s, before, window, best)) {
             host.releaseApp(c, best); // (not opened: free for the others)
@@ -2636,6 +2665,17 @@ final class ScreenTools implements ToolProvider {
                     + "), but the app from before is still on the screen. Call read_screen to see what's there.";
         }
         return "Opened " + bestLabel + " (" + best + "). Call read_screen to see it.";
+    }
+
+    /** Until the app is in front with something to read on it (not a bare splash screen), at most the 1.5 s this always took. */
+    private void awaitOpened(ScreenCall c, String pkg) throws InterruptedException {
+        long end = android.os.SystemClock.elapsedRealtime() + 1500;
+        Thread.sleep(150); // (one that was open already may still turn to its first page)
+        while (android.os.SystemClock.elapsedRealtime() < end) {
+            goOn(c);
+            if (pkg.equals(frontPkg(c)) && !visibleTexts().isEmpty()) return;
+            Thread.sleep(100);
+        }
     }
 
     /**
