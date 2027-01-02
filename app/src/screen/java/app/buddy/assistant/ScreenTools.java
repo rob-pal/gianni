@@ -1560,12 +1560,15 @@ final class ScreenTools implements ToolProvider {
         String app = st.optString("app");
         JSONArray atJ = st.optJSONArray("at");
         int[] at = atJ != null && atJ.length() == 2 ? new int[]{atJ.optInt(0), atJ.optInt(1)} : null;
-        long end = android.os.SystemClock.elapsedRealtime() + 6000;
+        long start = android.os.SystemClock.elapsedRealtime(), end = start + 6000;
         Rect last = null;
+        boolean looked = false;
         while (true) {
             List<AccessibilityNodeInfo> found = q.isEmpty() ? byId(id) : findAll(q);
             if (found.isEmpty() && !q.isEmpty()) {
-                AccessibilityNodeInfo near = findText(q); // only a longer text with it in: still the one, when it's alone
+                // only a longer text with it in: still the one, when it's alone (on a page that scrolls it has to be a
+                // title, as the one meant may be further down)
+                AccessibilityNodeInfo near = canScroll() ? findNamed(q) : findText(q);
                 if (near != null) found = Collections.singletonList(near);
             }
             if (!app.isEmpty()) { // in the app it was in when saved (a dialog of the system's is its own app)
@@ -1583,6 +1586,14 @@ final class ScreenTools implements ToolProvider {
                 last = r;
             } else last = null;
             goOn(c);
+            // further down the page, or up: do_steps scrolled there by itself when the routine was noted (awaitTarget)
+            if (!looked && found.isEmpty() && !q.isEmpty() && android.os.SystemClock.elapsedRealtime() - start >= 2 * BEFORE_SCROLL_MS
+                    && (app.isEmpty() || app.equals(frontPkg(c))) && host.toolOn(c, "scroll") && canScroll()) {
+                looked = true;
+                if (scrollTo(c, q, "down", 6) == null) scrollTo(c, q, "up", 10);
+                end = android.os.SystemClock.elapsedRealtime() + 2000;
+                continue;
+            }
             if (android.os.SystemClock.elapsedRealtime() > end) {
                 String what = q.isEmpty() ? "the element " + id : "\"" + q + "\"";
                 String front = frontPkg(c);
