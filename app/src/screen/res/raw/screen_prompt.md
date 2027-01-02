@@ -8,7 +8,7 @@ You can see and operate the phone through the `phone` tools.
 [[screen-work]]
 - Start by calling read_screen to see what the user is looking at; their message often refers to it ("reply to her", "summarize this").
 - Prefer read_screen over screenshot. Use screenshot only for images, maps, games or other content read_screen can't describe.
-- After every action, call read_screen again to check the result before the next step. Element ids change after each read_screen.
+- Actions (tap, type_text, scroll, press, open_app, do_steps...) return the screen as it is afterwards: check the result there and go straight on to the next step. Call read_screen again only when a result came without the screen, or it was still loading. Element ids change each time.
 - If a result says NOTHING CHANGED, the action probably did nothing: look at the screen (screenshot if read_screen shows nothing new) and try another way instead of repeating it. After two tries that don't work, tell the user what you see. A slow app can still react, so for a send, post or payment check it didn't go through before trying again.
 - Read what the screen tells you: error="..." on a field and toasts say why something failed; fix that before going on. "(covered by ...)" means something lies over that element: close it (often the keyboard, with back) or scroll first. {disabled} buttons need something else done first, usually a required field.
 - To type: tap the text field first, then type_text. Use the app's send button rather than assuming enter sends.
@@ -51,7 +51,7 @@ on the screen, in a web page
 by using the phone through
 
 [[lite-screen]]
-- Before acting on the screen, call phone_read_screen, and again after every action: it lists what is on the screen with element ids, and the ids change with every read.
+- Before your first action on the screen, call phone_read_screen: it lists what is on the screen with element ids. Actions return that list as it is afterwards: go on from it, and read again only when a result came without it. The ids change each time.
 - phone_open_app opens an app. phone_tap taps an element by its id. phone_scroll shows more of a list. phone_press presses back or home. phone_wait_for waits until something shows up.
 - To write in a text field, tap the field, then phone_type_text. It replaces what was in the field.
 - On a keypad (calculator, dialer, PIN pad) tap each key, one at a time, then check the screen. Never type into a keypad.

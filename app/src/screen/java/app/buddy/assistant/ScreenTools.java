@@ -128,7 +128,9 @@ final class ScreenTools implements ToolProvider {
     public void list(JSONArray into) throws JSONException {
         into.put(withMeta(Tools.tool("read_screen",
                 "Read what is on the phone screen as a list of UI elements with ids, text, and tap coordinates. "
-                        + "Call this first and after every action to see the result. Element ids are only valid until the next read_screen. "
+                        + "Call this first. Actions (tap, type_text, open_app...) already return the screen afterwards, so call "
+                        + "it again only when a result came without it or the screen was still loading. Element ids are only "
+                        + "valid until the next action or read. "
                         + "Elements can also show a field's error, its hint, a heading, a tooltip or a pane title; \"(covered by ...)\" means "
                         + "a tap there would land on something else. A toast that just showed is listed at the end.",
                 Tools.props().put("screen", Tools.strProp("Only in background mode, where you work on a hidden screen of your own: "
@@ -143,7 +145,7 @@ final class ScreenTools implements ToolProvider {
                 "Press and hold an element (by id from the last read_screen) or a screen coordinate in pixels, for "
                         + "about 0.7 s. Use it for what apps put behind a long press: a message's or item's menu (reply, "
                         + "copy, delete, react), selecting items or text, moving icons. Use tap for normal taps. Returns "
-                        + "\"Long-pressed\" and where; call read_screen to see the menu or selection it opened.",
+                        + "\"Long-pressed\" and where, then the screen with the menu or selection it opened.",
                 Tools.props().put("element", Tools.intProp("Element id from read_screen (give this, or x and y)"))
                         .put("x", Tools.intProp("X in screen pixels, when there's no element id"))
                         .put("y", Tools.intProp("Y in screen pixels, when there's no element id")))));
@@ -160,7 +162,7 @@ final class ScreenTools implements ToolProvider {
                         + "screen yet: 'down' shows what's further down (like reading on), 'up' goes back, 'left'/'right' "
                         + "for carousels and tabs. Without element it scrolls the middle of the screen; give the id of a "
                         + "scrollable element (marked scroll in read_screen) to scroll just that list. Returns "
-                        + "\"Scrolled\"; call read_screen to see what came into view. For a precise drag, use swipe.",
+                        + "\"Scrolled\"; then the screen with what came into view. For a precise drag, use swipe.",
                 Tools.props().put("direction", Tools.enumProp("up", "down", "left", "right"))
                         .put("element", Tools.intProp("Optional: id of the scrollable element from read_screen")),
                 "direction")));
@@ -191,7 +193,7 @@ final class ScreenTools implements ToolProvider {
                         + "(mailto: an email draft, tel: the dialer with the number, geo: or a maps link a map, "
                         + "market:// the Play Store). Nothing is sent or called by opening a link. For public web pages "
                         + "you only need to read, the browser_* tools work without taking over the screen. Returns "
-                        + "\"Opened\"; call read_screen to see it.",
+                        + "\"Opened\", then its screen.",
                 Tools.props().put("url", Tools.strProp("The URL or deep link, e.g. https://example.com or tel:+491234")), "url")));
         into.put(withMeta(Tools.tool("screenshot",
                 "Take a screenshot (JPEG). Use only when read_screen is not enough (images, games, canvas UIs). "
@@ -219,7 +221,7 @@ final class ScreenTools implements ToolProvider {
                         + "changed. Optional \"until\" on a step waits for something after it (as in wait_for). The same "
                         + "approvals apply to every step. The batch stops at the first step that fails or is blocked, "
                         + "when an approval card comes up, or when another app comes to the front. Returns what each "
-                        + "step did; call read_screen after.",
+                        + "step did, then the screen as it is afterwards.",
                 Tools.props().put("steps", new JSONObject().put("type", "array").put("minItems", 1).put("maxItems", 12)
                         .put("items", new JSONObject().put("type", "object").put("properties", Tools.props()
                                 .put("action", Tools.enumProp("tap", "long_press", "type", "scroll", "press", "open_app", "wait"))
@@ -383,17 +385,17 @@ final class ScreenTools implements ToolProvider {
         try {
             switch (tool) {
                 case "read_screen": return Tools.text(readScreen(c));
-                case "tap": return Tools.text(tap(c, a, false));
-                case "long_press": return Tools.text(tap(c, a, true));
-                case "type_text": return Tools.text(typeText(c, a));
-                case "scroll": return Tools.text(scroll(c, a));
-                case "swipe": return Tools.text(swipe(c, a));
-                case "press": return Tools.text(press(c, a.getString("button")));
-                case "open_app": return Tools.text(openApp(c, a.getString("app")));
-                case "open_url": return Tools.text(openUrlChecked(c, a.getString("url")));
+                case "tap": return withScreen(c, tap(c, a, false));
+                case "long_press": return withScreen(c, tap(c, a, true));
+                case "type_text": return withScreen(c, typeText(c, a));
+                case "scroll": return withScreen(c, scroll(c, a));
+                case "swipe": return withScreen(c, swipe(c, a));
+                case "press": return withScreen(c, press(c, a.getString("button")));
+                case "open_app": return withScreen(c, openApp(c, a.getString("app")));
+                case "open_url": return withScreen(c, openUrlChecked(c, a.getString("url")));
                 case "screenshot": return screenshot(c);
                 case "wait_for": return Tools.text(waitFor(c, a));
-                case "do_steps": return Tools.text(doSteps(c, a.getJSONArray("steps")));
+                case "do_steps": return withScreen(c, doSteps(c, a.getJSONArray("steps")));
                 case "routine": return Tools.text(routine(c, a));
                 case "collect": return Tools.text(collect(c, a));
                 case "find": return Tools.text(find(c, a));
@@ -402,6 +404,52 @@ final class ScreenTools implements ToolProvider {
             }
         } catch (Halted stopped) {
             return Tools.text(stopped.getMessage());
+        }
+    }
+
+    /** What an action says when it did something, and when a batch did at least one step. */
+    private static final java.util.regex.Pattern DID = java.util.regex.Pattern.compile(
+            "(?s)(Tapped|Long-pressed|Clicked|Typed|Scrolled|Swiped|Pressed|Opened)\\b.*|.*\\bDone [1-9]\\d* of \\d+ steps\\..*");
+    /** The screen counts as still once it has read the same for this long; looked for no longer than SETTLE_MAX_MS. */
+    private static final long SETTLED_MS = 300, SETTLE_MAX_MS = 1500;
+
+    /**
+     * An action's result with the screen as it is afterwards, as read_screen gives it, so that the agent needs no turn of
+     * its own only to ask for it. Only what was said when nothing was done, when the screen reads the same (what was read
+     * before still holds, and the agent is told to look another way) or when this caller may not read the screen.
+     */
+    private JSONObject withScreen(ScreenCall c, String said) throws Exception {
+        if (!DID.matcher(said).matches() || said.contains(NOTHING_CHANGED) || said.contains(" for the user, who is back")
+                || !host.toolOn(c, "read_screen")) return Tools.text(said);
+        String screen;
+        try {
+            settle(c);
+            goOn(c);
+            screen = readScreen(c);
+            synchronized (lock) {
+                if (lastNodes.isEmpty()) return Tools.text(said); // (a game, or a page still loading: nothing to list)
+            }
+        } catch (Halted | IllegalStateException e) { // (the action was done: that is what counts)
+            return Tools.text(said);
+        }
+        JSONObject r = Tools.text(said.replaceAll(" ?Call read_screen (to see [^.]*|before going on)\\.", ""));
+        r.getJSONArray("content").put(new JSONObject().put("type", "text")
+                .put("text", "\nThe screen now (its element ids are the current ones):\n" + screen));
+        return r;
+    }
+
+    /** Waits until the screen stops changing (a page sliding in), so that what is read is where it ends up. */
+    private void settle(ScreenCall c) throws InterruptedException {
+        long start = android.os.SystemClock.elapsedRealtime(), still = start;
+        String last = screenPrint();
+        while (true) {
+            goOn(c);
+            Thread.sleep(100);
+            String now = screenPrint();
+            long t = android.os.SystemClock.elapsedRealtime();
+            if (now == null || !now.equals(last)) still = t;
+            last = now;
+            if (t - still >= SETTLED_MS || t - start >= SETTLE_MAX_MS) return;
         }
     }
 
