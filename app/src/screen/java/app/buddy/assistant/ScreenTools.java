@@ -217,7 +217,7 @@ final class ScreenTools implements ToolProvider {
                 "Do several phone actions in one call, whenever you can tell the next ones (a path through menus: open "
                         + "the app, tap one entry, tap the next; a form: tap a field, type, tap the next one…): much faster "
                         + "than one call each. A later step may name a text that only shows up after the steps before; Buddy "
-                        + "waits for it, and stops there if it doesn't come. Each step is {\"action\": tap | long_press | type | scroll | press | "
+                        + "waits for it, scrolls to it if needed, and stops there if it isn't found. Each step is {\"action\": tap | long_press | type | scroll | press | "
                         + "open_app | wait, and its arguments as in that tool}; a step can name its target by \"text\" "
                         + "(its visible text or description) instead of an element id, which is surer once the screen has "
                         + "changed. Optional \"until\" on a step waits for something after it (as in wait_for). The same "
@@ -1084,13 +1084,48 @@ final class ScreenTools implements ToolProvider {
         return a.put("x", r.centerX()).put("y", r.centerY()).put("found", q);
     }
 
+    /** Something on the screen's apps scrolls. */
+    private boolean canScroll() {
+        for (AccessibilityWindowInfo w : windows()) {
+            if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && scrolls(w.getRoot())) return true;
+        }
+        return false;
+    }
+
+    private static boolean scrolls(AccessibilityNodeInfo n) {
+        if (n == null || !n.isVisibleToUser()) return false;
+        if (n.isScrollable()) return true;
+        for (int i = 0; i < n.getChildCount(); i++) if (scrolls(n.getChild(i))) return true;
+        return false;
+    }
+
     private static final String NOT_THERE = "nothing on screen says ";
     /** How long a later step of do_steps waits for its target's text to show up. */
     private static final long TARGET_WAIT_MS = 2500;
 
-    /** target, for step i of do_steps: from the second step on, a text that isn't there yet is waited for a moment. */
+    /** ... and on a page that scrolls, before it is scrolled to look further down, and then up. */
+    private static final long BEFORE_SCROLL_MS = 400;
+
+    /**
+     * target, for step i of do_steps: from the second step on, a text that isn't there yet is waited for a moment, or
+     * looked for by scrolling, as the agent named it without having seen where on the page it is.
+     */
     private JSONObject awaitTarget(ScreenCall c, JSONObject st, String key, int i) throws Exception {
-        long end = android.os.SystemClock.elapsedRealtime() + (i == 0 ? 0 : TARGET_WAIT_MS);
+        boolean named = i > 0 && !st.has("element") && !(st.has("x") && st.has("y")) && !st.optString(key).trim().isEmpty();
+        boolean scrolls = named && host.toolOn(c, "scroll") && canScroll();
+        long end = android.os.SystemClock.elapsedRealtime() + (!named ? 0 : scrolls ? BEFORE_SCROLL_MS : TARGET_WAIT_MS);
+        while (scrolls && findText(st.optString(key)) == null) {
+            if (android.os.SystemClock.elapsedRealtime() >= end) {
+                String text = st.optString(key);
+                String found = find(c, new JSONObject().put("text", text).put("max_scrolls", 5));
+                if (found.startsWith("NOT FOUND: \"")) // (looked through: what is said otherwise is why it couldn't scroll)
+                    found = find(c, new JSONObject().put("text", text).put("max_scrolls", 8).put("direction", "up"));
+                if (found.startsWith("FOUND")) settle(c);
+                break;
+            }
+            goOn(c);
+            Thread.sleep(100);
+        }
         while (true) {
             try {
                 return target(st, key);
