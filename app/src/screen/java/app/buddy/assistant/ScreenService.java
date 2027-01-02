@@ -301,7 +301,11 @@ abstract class ScreenService extends AccessibilityService implements ScreenLayer
             return;
         }
         if (type != AccessibilityEvent.TYPE_WINDOWS_CHANGED && type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) stillWatch.changed(event.getWindowId(), event.getEventTime());
+        if (hearUntil > SystemClock.uptimeMillis() && (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || (event.getWindowChanges()
+                & (AccessibilityEvent.WINDOWS_CHANGE_ADDED | AccessibilityEvent.WINDOWS_CHANGE_ACTIVE
+                | AccessibilityEvent.WINDOWS_CHANGE_BOUNDS)) != 0)) {
+            stillWatch.opened(event.getWindowId(), event.getEventTime());
+        }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getPackageName() != null) {
             windowPkgs.put(event.getWindowId(), event.getPackageName().toString());
         }

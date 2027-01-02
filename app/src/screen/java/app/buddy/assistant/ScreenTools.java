@@ -1071,7 +1071,7 @@ final class ScreenTools implements ToolProvider {
         if (text.isEmpty() && gone.isEmpty() && app.isEmpty() && !settled) return "Say what to wait for: text, gone, app or settled.";
         long timeout = Math.max(500, Math.min(30000, a.optLong("timeout_ms", 8000)));
         long start = android.os.SystemClock.elapsedRealtime();
-        String last = null;
+        String last = null, lastPlaces = null;
         long stableSince = start;
         if (settled) screen().hearChanges();
         while (true) {
@@ -1089,7 +1089,10 @@ final class ScreenTools implements ToolProvider {
             if (settled) {
                 if (!joined.equals(last)) stableSince = t;
                 last = joined;
-                ok &= t - stableSince >= 700 || t > stableSince && quiet(READY_MS) && !loading();
+                String places = t - stableSince >= 700 ? null : screenPrint(); // (sooner only when nothing moves either)
+                boolean stay = places != null && places.equals(lastPlaces);
+                lastPlaces = places;
+                ok &= t - stableSince >= 700 || t > stableSince && stay && quiet(READY_MS) && !loading();
             }
             if (ok) return String.format(Locale.ROOT, "OK after %.1f s.", (t - start) / 1000.0);
             if (t - start >= timeout) {

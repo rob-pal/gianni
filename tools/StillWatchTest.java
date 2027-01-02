@@ -30,6 +30,14 @@ public class StillWatchTest {
         is(false, w.still(Arrays.asList(1), 1000 + StillWatch.HEARD_MS + 1, 250), "heard too long ago");
         w.clear();
         is(false, w.still(Arrays.asList(1, 2), 1600, 250), "forgotten");
+        w.opened(3, 2000);
+        is(false, w.still(Arrays.asList(3), 2300, 250), "a window that just came still slides in");
+        is(false, w.still(Arrays.asList(1, 3), 2449, 250), "nor beside another one");
+        is(true, w.still(Arrays.asList(3), 2450, 250), "in its place by then");
+        w.changed(3, 2400);
+        is(false, w.still(Arrays.asList(3), 2500, 250), "in its place, but its content still changes");
+        w.clear();
+        is(false, w.still(Arrays.asList(3), 2700, 250), "forgotten too");
         System.out.println("StillWatch: " + n + " checks passed");
     }
 }
