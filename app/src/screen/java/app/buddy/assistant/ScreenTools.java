@@ -1116,8 +1116,12 @@ final class ScreenTools implements ToolProvider {
         if (i == 0 || st.has("element") || st.has("x") && st.has("y") || q.isEmpty()) return target(st, key);
         boolean scrolls = host.toolOn(c, "scroll") && canScroll();
         long end = android.os.SystemClock.elapsedRealtime() + (scrolls ? BEFORE_SCROLL_MS : TARGET_WAIT_MS);
-        AccessibilityNodeInfo n;
-        while ((n = findNamed(q)) == null && android.os.SystemClock.elapsedRealtime() < end) {
+        AccessibilityNodeInfo n = findNamed(q);
+        if (n == null && scrolls && jumpTo(c, q, null)) { // (the page is still: doSteps settled before this step)
+            settle(c);
+            n = findNamed(q);
+        }
+        while (n == null && (n = findNamed(q)) == null && android.os.SystemClock.elapsedRealtime() < end) {
             goOn(c);
             Thread.sleep(100);
         }
@@ -1127,6 +1131,66 @@ final class ScreenTools implements ToolProvider {
         Rect r = new Rect();
         n.getBoundsInScreen(r);
         return new JSONObject().put("x", r.centerX()).put("y", r.centerY()).put("found", q);
+    }
+
+    /**
+     * Brings what is called q into view when the page holds it already, outside the part that shows: many pages are laid out
+     * whole, and Android moves to any part of them at once, without a gesture. False when nothing there is called so, or
+     * more than one thing is, and in a list that only makes its rows as they come into view: then it has to be scrolled.
+     * Nothing is pressed: the touch after this goes through its checks as ever. app: only in this one, null for any.
+     */
+    private boolean jumpTo(ScreenCall c, String q, String app) throws JSONException {
+        AccessibilityNodeInfo n = outOfView(q, app);
+        if (n == null || host.cardWaiting(c) || ScreenGuard.offLimits(ctx, c, n)) return false;
+        if (host.countStep(c, "scroll", new JSONObject().put("to", q)) != null) return false;
+        touching(c);
+        return n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
+    }
+
+    /** The one thing called q (as in findNamed) in a part of a page that is out of view above or below; else null. */
+    private AccessibilityNodeInfo outOfView(String q, String app) {
+        String want = q.trim().toLowerCase(Locale.ROOT);
+        if (want.isEmpty()) return null;
+        List<AccessibilityNodeInfo> exact = new ArrayList<>(), titles = new ArrayList<>();
+        int[] left = {4000};
+        for (AccessibilityWindowInfo w : windows()) {
+            if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null || ctx.getPackageName().contentEquals(String.valueOf(root.getPackageName()))) continue;
+            if (app != null && !app.isEmpty() && !app.contentEquals(String.valueOf(root.getPackageName()))) continue;
+            hidden(root, want, null, exact, titles, left);
+        }
+        return exact.size() == 1 ? exact.get(0) : exact.isEmpty() && titles.size() == 1 ? titles.get(0) : null;
+    }
+
+    /** page: where the page n is in stands, null outside one. A tab beside the one that shows isn't part of the page. */
+    private static void hidden(AccessibilityNodeInfo n, String want, Rect page, List<AccessibilityNodeInfo> exact,
+                               List<AccessibilityNodeInfo> titles, int[] left) {
+        if (n == null || left[0]-- <= 0) return;
+        boolean visible = n.isVisibleToUser();
+        if (!visible && page == null) return;
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        if (page != null && r.left < r.right && (r.right <= page.left || r.left >= page.right)) return;
+        if (visible && n.isScrollable()) page = r;
+        if (!visible && r.left < r.right) {
+            for (CharSequence t : new CharSequence[]{n.getText(), n.getContentDescription()}) {
+                if (empty(t)) continue;
+                String v = t.toString().trim().toLowerCase(Locale.ROOT);
+                if (v.equals(want)) {
+                    exact.add(n);
+                    break;
+                }
+                if (v.startsWith(want) && !Character.isLetterOrDigit(v.charAt(want.length()))) {
+                    AccessibilityNodeInfo row = clickableAncestor(n, false);
+                    if (row != null && v.equals(firstText(row, false))) {
+                        titles.add(n);
+                        break;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < n.getChildCount(); i++) hidden(n.getChild(i), want, page, exact, titles, left);
     }
 
     /** Scrolls until something is called q (findNamed), at most max times or to the end of the page; null when nothing is. */
@@ -1174,7 +1238,7 @@ final class ScreenTools implements ToolProvider {
             }
             if (v.startsWith(want) && !Character.isLetterOrDigit(v.charAt(want.length()))) {
                 AccessibilityNodeInfo row = clickableAncestor(n, false);
-                if (n.isEditable() || row != null && v.equals(firstText(row))) {
+                if (n.isEditable() || row != null && v.equals(firstText(row, true))) {
                     titles.add(n);
                     break;
                 }
@@ -1183,13 +1247,13 @@ final class ScreenTools implements ToolProvider {
         for (int i = 0; i < n.getChildCount(); i++) named(n.getChild(i), want, exact, titles);
     }
 
-    /** The first text in n, itself included, as named compares it; null when there is none. */
-    private static String firstText(AccessibilityNodeInfo n) {
-        if (n == null || !n.isVisibleToUser()) return null;
+    /** The first text in n, itself included, as named compares it; null when there is none. shown: only of what is in view. */
+    private static String firstText(AccessibilityNodeInfo n, boolean shown) {
+        if (n == null || shown && !n.isVisibleToUser()) return null;
         CharSequence t = !empty(n.getText()) ? n.getText() : n.getContentDescription();
         if (!empty(t)) return t.toString().trim().toLowerCase(Locale.ROOT);
         for (int i = 0; i < n.getChildCount(); i++) {
-            String s = firstText(n.getChild(i));
+            String s = firstText(n.getChild(i), shown);
             if (s != null) return s;
         }
         return null;
@@ -1230,8 +1294,14 @@ final class ScreenTools implements ToolProvider {
      */
     private boolean step(ScreenCall c, int i, JSONObject st, boolean routine, StringBuilder out) throws Exception {
         int from = out.length();
+        long start = android.os.SystemClock.elapsedRealtime();
         try {
-            return step0(c, i, st, routine, out);
+            boolean done = step0(c, i, st, routine, out);
+            int end = out.length() - 1;
+            if (end > from && out.charAt(end) == '\n') {
+                out.insert(end, String.format(Locale.ROOT, " (%.1f s)", (android.os.SystemClock.elapsedRealtime() - start) / 1000.0));
+            }
+            return done;
         } catch (Halted stopped) { // (in the wait after a step that was done, its line is there already)
             out.append(out.length() == from ? i + 1 + ". stopped: " : " · stopped: ").append(stopped.getMessage()).append('\n');
             return false;
@@ -1562,7 +1632,8 @@ final class ScreenTools implements ToolProvider {
         int[] at = atJ != null && atJ.length() == 2 ? new int[]{atJ.optInt(0), atJ.optInt(1)} : null;
         long start = android.os.SystemClock.elapsedRealtime(), end = start + 6000;
         Rect last = null;
-        boolean looked = false;
+        boolean looked = false, jumped = false;
+        int missed = 0;
         while (true) {
             List<AccessibilityNodeInfo> found = q.isEmpty() ? byId(id) : findAll(q);
             if (found.isEmpty() && !q.isEmpty()) {
@@ -1586,6 +1657,15 @@ final class ScreenTools implements ToolProvider {
                 last = r;
             } else last = null;
             goOn(c);
+            missed = found.isEmpty() ? missed + 1 : 0;
+            // on the page already, out of view (the second look in a row: not on the page that is just going)
+            if (!jumped && !looked && missed >= 2 && !q.isEmpty() && (app.isEmpty() || app.equals(frontPkg(c)))
+                    && host.toolOn(c, "scroll") && jumpTo(c, q, app)) {
+                jumped = true;
+                end = android.os.SystemClock.elapsedRealtime() + 4000;
+                Thread.sleep(100);
+                continue;
+            }
             // further down the page, or up: do_steps scrolled there by itself when the routine was noted (awaitTarget)
             if (!looked && found.isEmpty() && !q.isEmpty() && android.os.SystemClock.elapsedRealtime() - start >= 2 * BEFORE_SCROLL_MS
                     && (app.isEmpty() || app.equals(frontPkg(c))) && host.toolOn(c, "scroll") && canScroll()) {
