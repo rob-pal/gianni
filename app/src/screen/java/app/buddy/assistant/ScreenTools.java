@@ -1599,8 +1599,25 @@ final class ScreenTools implements ToolProvider {
         if ("tap".equals(action) || "long_press".equals(action)) q = next.optString("text").trim();
         else if ("type".equals(action)) q = next.optString("target").trim();
         else return false;
-        if (q.isEmpty()) return !id.isEmpty() && byId(id).isEmpty();
-        return host.toolOn(c, "read_screen") && findText(q) == null && outOfView(q, null) == null;
+        if (q.isEmpty() && id.isEmpty() || !host.toolOn(c, "read_screen")) return false;
+        // (as routineTarget would find it: a chat behind that has the words in a sentence isn't it)
+        String app = next.optString("app");
+        return candidates(q, id, app).isEmpty() && (q.isEmpty() || outOfView(q, app) == null);
+    }
+
+    /** What a routine's step may mean by its text q, or else its id, in the app it was in when saved. */
+    private List<AccessibilityNodeInfo> candidates(String q, String id, String app) {
+        List<AccessibilityNodeInfo> found = q.isEmpty() ? byId(id) : findAll(q);
+        if (found.isEmpty() && !q.isEmpty()) {
+            // only a longer text with it in: still the one, when it's alone (on a page that scrolls it has to be a
+            // title, as the one meant may be further down)
+            AccessibilityNodeInfo near = canScroll() ? findNamed(q) : findText(q);
+            if (near != null) found = Collections.singletonList(near);
+        }
+        if (app.isEmpty()) return found;
+        List<AccessibilityNodeInfo> mine = new ArrayList<>(); // (a dialog of the system's is its own app)
+        for (AccessibilityNodeInfo f : found) if (app.contentEquals(String.valueOf(f.getPackageName()))) mine.add(f);
+        return mine;
     }
 
     /** null once what's at x, y is the app's (waiting up to ms for it), else the name of the app in front. */
@@ -1665,18 +1682,7 @@ final class ScreenTools implements ToolProvider {
         boolean looked = false, jumped = false;
         int missed = 0;
         while (true) {
-            List<AccessibilityNodeInfo> found = q.isEmpty() ? byId(id) : findAll(q);
-            if (found.isEmpty() && !q.isEmpty()) {
-                // only a longer text with it in: still the one, when it's alone (on a page that scrolls it has to be a
-                // title, as the one meant may be further down)
-                AccessibilityNodeInfo near = canScroll() ? findNamed(q) : findText(q);
-                if (near != null) found = Collections.singletonList(near);
-            }
-            if (!app.isEmpty()) { // in the app it was in when saved (a dialog of the system's is its own app)
-                List<AccessibilityNodeInfo> mine = new ArrayList<>();
-                for (AccessibilityNodeInfo f : found) if (app.contentEquals(String.valueOf(f.getPackageName()))) mine.add(f);
-                found = mine;
-            }
+            List<AccessibilityNodeInfo> found = candidates(q, id, app);
             AccessibilityNodeInfo pick = found.size() == of && nth < of ? found.get(nth) : null;
             if (pick == null && !found.isEmpty() && at != null) pick = nearest(found, at); // the one where it was
             if (pick != null) {
