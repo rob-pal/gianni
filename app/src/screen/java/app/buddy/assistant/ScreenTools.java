@@ -105,6 +105,7 @@ final class ScreenTools implements ToolProvider {
             if (heldByCard(c)) throw new Halted(CARD_WAITS);
             LookAgain.acted();
         }
+        s.hearChanges();
         return s;
     }
 
@@ -452,8 +453,38 @@ final class ScreenTools implements ToolProvider {
             long t = android.os.SystemClock.elapsedRealtime();
             if (now == null || !now.equals(last)) still = t;
             last = now;
+            if (now != null && still != t && quiet(QUIET_MS)) return;
             if (t - still >= SETTLED_MS || t - start >= SETTLE_MAX_MS) return;
         }
+    }
+
+    /** With what the windows say themselves, the screen is still sooner: they changed, and then didn't for this long. */
+    private static final long QUIET_MS = 150, READY_MS = 250;
+
+    /** The windows this call works on changed a moment ago and have said nothing for ms (StillWatch). */
+    private boolean quiet(long ms) {
+        ScreenService s = screen();
+        List<Integer> ids = new ArrayList<>();
+        for (AccessibilityWindowInfo w : windows()) {
+            if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) ids.add(w.getId());
+        }
+        return s.stillWatch.still(ids, android.os.SystemClock.uptimeMillis(), ms);
+    }
+
+    /** Something in view turns to say that the page is loading: a progress circle that says no amount. */
+    private boolean loading() {
+        int[] left = {3000};
+        for (AccessibilityWindowInfo w : windows()) {
+            if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && turns(w.getRoot(), left)) return true;
+        }
+        return false;
+    }
+
+    private static boolean turns(AccessibilityNodeInfo n, int[] left) {
+        if (n == null || left[0]-- <= 0 || !n.isVisibleToUser()) return false;
+        if ("android.widget.ProgressBar".contentEquals(String.valueOf(n.getClassName())) && n.getRangeInfo() == null) return true;
+        for (int i = 0; i < n.getChildCount(); i++) if (turns(n.getChild(i), left)) return true;
+        return false;
     }
 
     /** This call's chat or session is to work on a hidden screen (it may have none yet). */
@@ -1042,6 +1073,7 @@ final class ScreenTools implements ToolProvider {
         long start = android.os.SystemClock.elapsedRealtime();
         String last = null;
         long stableSince = start;
+        if (settled) screen().hearChanges();
         while (true) {
             goOn(c);
             List<String> now = visibleTexts();
@@ -1057,7 +1089,7 @@ final class ScreenTools implements ToolProvider {
             if (settled) {
                 if (!joined.equals(last)) stableSince = t;
                 last = joined;
-                ok &= t - stableSince >= 700;
+                ok &= t - stableSince >= 700 || t > stableSince && quiet(READY_MS) && !loading();
             }
             if (ok) return String.format(Locale.ROOT, "OK after %.1f s.", (t - start) / 1000.0);
             if (t - start >= timeout) {
@@ -1066,7 +1098,7 @@ final class ScreenTools implements ToolProvider {
                                 : !gone.isEmpty() && joined.contains(gone.toLowerCase(Locale.ROOT)) ? "\"" + gone + "\" is still there."
                                 : !app.isEmpty() ? app + " isn't in front (" + frontName(c) + " is)." : "the screen kept changing.");
             }
-            Thread.sleep(250);
+            Thread.sleep(settled ? 100 : 250);
         }
     }
 

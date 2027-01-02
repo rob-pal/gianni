@@ -296,7 +296,12 @@ abstract class ScreenService extends AccessibilityService implements ScreenLayer
             marks.onClicked(event.getSource(), event.getEventTime());
             return;
         }
+        if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) { // only while an agent works (hearChanges)
+            stillWatch.changed(event.getWindowId(), event.getEventTime());
+            return;
+        }
         if (type != AccessibilityEvent.TYPE_WINDOWS_CHANGED && type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) stillWatch.changed(event.getWindowId(), event.getEventTime());
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getPackageName() != null) {
             windowPkgs.put(event.getWindowId(), event.getPackageName().toString());
         }
@@ -380,6 +385,47 @@ abstract class ScreenService extends AccessibilityService implements ScreenLayer
         if (types == info.eventTypes) return;
         info.eventTypes = types;
         setServiceInfo(info);
+    }
+
+    /** What the windows say of their changes, while hearChanges is on. */
+    final StillWatch stillWatch = new StillWatch();
+    private static final long HEAR_MS = 8000, HEAR_DELAY_MS = 50;
+    private volatile long hearUntil;
+    private boolean hearing;
+    private long delayBefore;
+    private final Runnable hear = new Runnable() {
+        @Override
+        public void run() {
+            long left = hearUntil - SystemClock.uptimeMillis();
+            boolean on = left > 0;
+            AccessibilityServiceInfo info = on == hearing ? null : getServiceInfo();
+            if (info != null) {
+                if (on) {
+                    delayBefore = info.notificationTimeout;
+                    info.eventTypes |= AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+                    info.notificationTimeout = HEAR_DELAY_MS;
+                } else {
+                    info.eventTypes &= ~AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+                    info.notificationTimeout = delayBefore;
+                    stillWatch.clear();
+                }
+                setServiceInfo(info);
+                hearing = on;
+            }
+            main.removeCallbacks(this);
+            if (on) main.postDelayed(this, left + 100);
+        }
+    };
+
+    /**
+     * Hear when something on the screen changes, for the next seconds (any thread): asked before each action and wait of
+     * an agent. The rest of the time Buddy gets no such events, which are many.
+     */
+    void hearChanges() {
+        long now = SystemClock.uptimeMillis();
+        boolean on = hearUntil > now;
+        hearUntil = now + HEAR_MS;
+        if (!on) main.post(hear);
     }
 
     // ------------------------------------------------------------------ the app in front and pictures (any thread)
